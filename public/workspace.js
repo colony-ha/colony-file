@@ -5,9 +5,9 @@
   const $ = id => document.getElementById(id);
   let user = null, folderId = null;
   const words = {
-    en:{myCloud:"MY CLOUD SPACE",myFiles:"My files",storageUsed:"Storage used",signOut:"Sign out",newFolder:"New folder",uploadFiles:"Upload files",available:"available",empty:"Your files and folders will appear here.",emptyFolder:"This folder is empty.",folderCreated:"Folder created.",uploading:"Uploading",uploaded:"Upload complete.",download:"Download",share:"Share",delete:"Delete",open:"Open",confirmDelete:"Permanently delete this file?",loading:"Loading your cloud space…"},
-    fr:{myCloud:"MON ESPACE CLOUD",myFiles:"Mes fichiers",storageUsed:"Stockage utilisé",signOut:"Déconnexion",newFolder:"Nouveau dossier",uploadFiles:"Importer des fichiers",available:"disponible",empty:"Vos fichiers et dossiers apparaîtront ici.",emptyFolder:"Ce dossier est vide.",folderCreated:"Dossier créé.",uploading:"Importation",uploaded:"Importation terminée.",download:"Télécharger",share:"Partager",delete:"Supprimer",open:"Ouvrir",confirmDelete:"Supprimer définitivement ce fichier ?",loading:"Chargement de votre espace cloud…"},
-    ar:{myCloud:"مساحتي السحابية",myFiles:"ملفاتي",storageUsed:"المساحة المستعملة",signOut:"تسجيل الخروج",newFolder:"مجلد جديد",uploadFiles:"رفع الملفات",available:"متاحة",empty:"ستظهر ملفاتك ومجلداتك هنا.",emptyFolder:"هذا المجلد فارغ.",folderCreated:"تم إنشاء المجلد.",uploading:"جارٍ رفع",uploaded:"اكتمل الرفع.",download:"تنزيل",share:"مشاركة",delete:"حذف",open:"فتح",confirmDelete:"هل تريد حذف هذا الملف نهائياً؟",loading:"جارٍ تحميل مساحتك السحابية…"}
+    en:{myCloud:"MY CLOUD SPACE",myFiles:"My files",storageUsed:"Storage used",signOut:"Sign out",newFolder:"New folder",uploadFiles:"Upload files",available:"available",empty:"Your files and folders will appear here.",emptyFolder:"This folder is empty.",folderCreated:"Folder created.",uploading:"Uploading",uploaded:"Upload complete.",download:"Download",share:"Share",delete:"Delete",open:"Open",confirmDelete:"Permanently delete this file?",deleteFolder:"Delete folder",confirmDeleteFolder:"Delete this folder and all its contents permanently?",loading:"Loading your cloud space…"},
+    fr:{myCloud:"MON ESPACE CLOUD",myFiles:"Mes fichiers",storageUsed:"Stockage utilisé",signOut:"Déconnexion",newFolder:"Nouveau dossier",uploadFiles:"Importer des fichiers",available:"disponible",empty:"Vos fichiers et dossiers apparaîtront ici.",emptyFolder:"Ce dossier est vide.",folderCreated:"Dossier créé.",uploading:"Importation",uploaded:"Importation terminée.",download:"Télécharger",share:"Partager",delete:"Supprimer",open:"Ouvrir",confirmDelete:"Supprimer définitivement ce fichier ?",deleteFolder:"Supprimer le dossier",confirmDeleteFolder:"Supprimer définitivement ce dossier et tout son contenu ?",loading:"Chargement de votre espace cloud…"},
+    ar:{myCloud:"مساحتي السحابية",myFiles:"ملفاتي",storageUsed:"المساحة المستعملة",signOut:"تسجيل الخروج",newFolder:"مجلد جديد",uploadFiles:"رفع الملفات",available:"متاحة",empty:"ستظهر ملفاتك ومجلداتك هنا.",emptyFolder:"هذا المجلد فارغ.",folderCreated:"تم إنشاء المجلد.",uploading:"جارٍ رفع",uploaded:"اكتمل الرفع.",download:"تنزيل",share:"مشاركة",delete:"حذف",open:"فتح",confirmDelete:"هل تريد حذف هذا الملف نهائياً؟",deleteFolder:"حذف المجلد",confirmDeleteFolder:"هل تريد حذف هذا المجلد وجميع محتوياته نهائياً؟",loading:"جارٍ تحميل مساحتك السحابية…"}
   };
   const lang = () => document.getElementById("language")?.value || "en";
   const t = key => words[lang()]?.[key] || words.en[key] || key;
@@ -46,8 +46,10 @@
         const info=document.createElement("div");info.className="item-info";
         const name=document.createElement("strong");name.textContent=f.name;
         const meta=document.createElement("small");meta.textContent=t("open");
+        const actions=document.createElement("div");actions.className="file-actions";
         const open=document.createElement("button");open.textContent=t("open");open.onclick=()=>load(f.id);
-        info.append(name,meta);card.append(ic,info,open);grid.append(card);
+        const del=document.createElement("button");del.type="button";del.className="file-action file-action-delete";del.textContent=t("deleteFolder");del.title=t("deleteFolder");del.onclick=()=>removeFolder(f);
+        info.append(name,meta);actions.append(open,del);card.append(ic,info,actions);grid.append(card);
       });
       files.forEach(f=>{
         const card=document.createElement("article");card.className="workspace-item";
@@ -77,6 +79,11 @@
     try { const r=await fetch(API+"/files/"+encodeURIComponent(f.id)+"/download",{credentials:"include"}); if(!r.ok) throw new Error("Download failed."); const blob=await r.blob(),url=URL.createObjectURL(blob),a=document.createElement("a");a.href=url;a.download=f.original_name;document.body.append(a);a.click();a.remove();URL.revokeObjectURL(url); }
     catch(e){$("workspace-message").textContent=e.message;}
   }
+  async function removeFolder(folder) {
+    if(!confirm(t("confirmDeleteFolder"))) return;
+    try { await request("/folders/"+encodeURIComponent(folder.id)+"/delete",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"}); await load(folderId); }
+    catch(e){$("workspace-message").textContent=e.message;}
+  }
   async function remove(f) {
     if(!confirm(t("confirmDelete"))) return;
     try { await request("/files/"+encodeURIComponent(f.id)+"/delete",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"}); await load(folderId); }
@@ -88,13 +95,36 @@
     catch(err){$("workspace-message").textContent=err.message;}
   });
   $("root-folder").addEventListener("click",()=>load(null));
+  function uploadWithProgress(file) {
+    return new Promise((resolve,reject)=>{
+      const xhr=new XMLHttpRequest();
+      xhr.open("POST",API+"/files/upload");
+      xhr.withCredentials=true;
+      xhr.setRequestHeader("Content-Type",file.type||"application/octet-stream");
+      xhr.setRequestHeader("X-File-Name",encodeURIComponent(file.name));
+      xhr.setRequestHeader("X-File-Size",String(file.size));
+      if(folderId)xhr.setRequestHeader("X-Folder-Id",folderId);
+      xhr.upload.onprogress=event=>{
+        if(event.lengthComputable){
+          const percent=Math.round(event.loaded/event.total*100);
+          $("workspace-message").textContent=t("uploading")+" "+file.name+" — "+percent+"%";
+        }
+      };
+      xhr.onload=()=>{
+        let data={};try{data=JSON.parse(xhr.responseText||"{}")}catch(_){}
+        if(xhr.status>=200&&xhr.status<300)resolve(data);
+        else reject(new Error(data.error||"Upload failed."));
+      };
+      xhr.onerror=()=>reject(new Error("Network error during upload."));
+      xhr.onabort=()=>reject(new Error("Upload cancelled."));
+      xhr.send(file);
+    });
+  }
   $("file-picker").addEventListener("change",async e=>{
     const selected=[...e.target.files];e.target.value="";
     for(const f of selected){
-      $("workspace-message").textContent=t("uploading")+" "+f.name;
-      try {
-        await request("/files/upload",{method:"POST",headers:{"Content-Type":f.type||"application/octet-stream","X-File-Name":encodeURIComponent(f.name),"X-File-Size":String(f.size),...(folderId?{"X-Folder-Id":folderId}:{})},body:f});
-      } catch(err){$("workspace-message").textContent=err.message;return;}
+      try { await uploadWithProgress(f); }
+      catch(err){$("workspace-message").textContent=err.message;return;}
     }
     $("workspace-message").textContent=t("uploaded");await load(folderId);
   });
