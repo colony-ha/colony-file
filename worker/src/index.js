@@ -255,6 +255,28 @@ export default {
         return reply({ ok: true, folder: { id, name, parent_id: parentId } }, 201);
       }
 
+      if (url.pathname.startsWith("/folders/") && url.pathname.endsWith("/delete") && request.method === "POST") {
+        const user = await currentUser(request, env);
+        if (!user) return reply({ error: "Please sign in." }, 401);
+        const folderId = url.pathname.split("/")[2];
+        const folder = await env.DB.prepare("SELECT id FROM folders WHERE id=? AND user_id=?").bind(folderId,user.id).first();
+        if (!folder) return reply({ error: "Folder not found." }, 404);
+        const treeSql = `WITH RECURSIVE folder_tree(id) AS (
+          SELECT id FROM folders WHERE id=? AND user_id=?
+          UNION ALL
+          SELECT f.id FROM folders f JOIN folder_tree t ON f.parent_id=t.id WHERE f.user_id=?
+        ) `;
+        const files = await env.DB.prepare(treeSql + "SELECT f.object_key,f.size_bytes FROM files f JOIN folder_tree t ON t.id=f.folder_id").bind(folderId,user.id,user.id).all();
+        const totalBytes = (files.results || []).reduce((sum,file)=>sum+Number(file.size_bytes||0),0);
+        await Promise.all((files.results || []).map(file=>env.FILES.delete(file.object_key)));
+        await env.DB.batch([
+          env.DB.prepare(treeSql + "DELETE FROM files WHERE folder_id IN (SELECT id FROM folder_tree)").bind(folderId,user.id,user.id),
+          env.DB.prepare("UPDATE users SET storage_used_bytes=MAX(0,storage_used_bytes-?) WHERE id=?").bind(totalBytes,user.id),
+          env.DB.prepare("DELETE FROM folders WHERE id=? AND user_id=?").bind(folderId,user.id)
+        ]);
+        return reply({ ok:true, deleted_files:(files.results||[]).length });
+      }
+
       if (url.pathname.startsWith("/folders/") && request.method === "GET") {
         const user = await currentUser(request, env);
         if (!user) return reply({ error: "Please sign in." }, 401);
@@ -271,8 +293,13 @@ export default {
       if (url.pathname === "/files/upload" && request.method === "POST") {
         const user = await currentUser(request, env);
         if (!user) return reply({ error: "Please sign in." }, 401);
-        const name = decodeURIComponent(request.headers.get("X-File-Name") || "file");
-        const mime = request.headers.get("Content-Type") || "application/octet-stream";
+        const rawName = request.headers.get("X-File-Name") || "file";
+        let name = rawName;
+        try { name = decodeURIComponent(rawName); } catch (_) { name = rawName; }
+        name = name.replace(/[\\/]/g, "_").replace(/[\\u0000-\\u001F\\u007F]/g, "").trim() || "file";
+        if (name.length > 255) name = name.slice(0, 255);
+        const rawMime = request.headers.get("Content-Type") || "application/octet-stream";
+        const mime = /^[\\w.+-]+\\/[\\w.+-]+$/.test(rawMime) ? rawMime : "application/octet-stream";
         const size = Number(request.headers.get("X-File-Size") || request.headers.get("Content-Length") || 0);
         const folderId = request.headers.get("X-Folder-Id") || null;
         if (!name || name.length > 255 || /[\\0]/.test(name)) return reply({ error: "Invalid file name." }, 400);
