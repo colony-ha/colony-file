@@ -296,10 +296,10 @@ export default {
         const rawName = request.headers.get("X-File-Name") || "file";
         let name = rawName;
         try { name = decodeURIComponent(rawName); } catch (_) { name = rawName; }
-        name = name.replace(/[\\/]/g, "_").replace(/[\\u0000-\\u001F\\u007F]/g, "").trim() || "file";
+        name = name.replace(/[\\/]/g, "_").replace(/[\u0000-\u001F\u007F]/g, "").trim() || "file";
         if (name.length > 255) name = name.slice(0, 255);
         const rawMime = request.headers.get("Content-Type") || "application/octet-stream";
-        const mime = /^[\\w.+-]+\\/[\\w.+-]+$/.test(rawMime) ? rawMime : "application/octet-stream";
+        const mime = /^[\w.+-]+\/[\w.+-]+$/.test(rawMime) ? rawMime : "application/octet-stream";
         const size = Number(request.headers.get("X-File-Size") || request.headers.get("Content-Length") || 0);
         const folderId = request.headers.get("X-Folder-Id") || null;
         if (!name || name.length > 255 || /[\\0]/.test(name)) return reply({ error: "Invalid file name." }, 400);
