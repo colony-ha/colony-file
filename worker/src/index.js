@@ -302,7 +302,7 @@ export default {
         const mime = /^[\w.+-]+\/[\w.+-]+$/.test(rawMime) ? rawMime : "application/octet-stream";
         const size = Number(request.headers.get("X-File-Size") || request.headers.get("Content-Length") || 0);
         const folderId = request.headers.get("X-Folder-Id") || null;
-        if (!name || name.length > 255 || /[\\0]/.test(name)) return reply({ error: "Invalid file name." }, 400);
+        if (!name) name = "file";
         if (!Number.isSafeInteger(size) || size < 0 || size > 5 * 1024 * 1024 * 1024) return reply({ error: "Invalid file size." }, 400);
         if (!request.body) return reply({ error: "File content is missing." }, 400);
         if (folderId) {
