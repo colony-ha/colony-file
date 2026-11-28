@@ -111,8 +111,6 @@ export default {
     if (request.headers.get("Origin") && request.headers.get("Origin") !== SITE_ORIGIN) return reply({ error: "Origin not allowed" }, 403);
     if (request.method === "OPTIONS") return new Response(null, { headers: cors });
     try {
-      await ensureResetTable(env);
-      await ensurePaymentSettings(env);
       if (url.pathname === "/" || url.pathname === "/health") {
         const row = await env.DB.prepare("SELECT 1 AS ok").first();
         return reply({ service: "COLONY FILE API", status: "running", database: row?.ok === 1 ? "connected" : "unknown", storage: env.FILES ? "bound" : "not_bound" });
@@ -120,6 +118,7 @@ export default {
 
       // Public bank details are intentionally available to customers before receipt submission.
       if (url.pathname === "/payment-settings" && request.method === "GET") {
+        await ensurePaymentSettings(env);
         return reply({ settings: await paymentSettings(env) });
       }
 
@@ -331,6 +330,7 @@ export default {
       }
 
       if (url.pathname === "/subscription" && request.method === "GET") {
+        await ensurePaymentSettings(env);
         const user = await currentUser(request, env);
         if (!user) return reply({ error: "Please sign in." }, 401);
         const active = await env.DB.prepare("SELECT id,ends_at FROM subscriptions WHERE user_id=? AND status='active' ORDER BY created_at DESC LIMIT 1").bind(user.id).first();
@@ -372,11 +372,13 @@ export default {
       }
 
       if (url.pathname === "/admin/payment-settings" && request.method === "GET") {
+        await ensurePaymentSettings(env);
         const admin=await currentUser(request,env);
         if(!admin||admin.role!=="admin"||admin.email.toLowerCase()!==ADMIN_EMAIL||admin.must_change_password)return reply({error:"Administrator access required."},403);
         return reply({settings:await paymentSettings(env)});
       }
       if (url.pathname === "/admin/payment-settings" && request.method === "POST") {
+        await ensurePaymentSettings(env);
         const admin=await currentUser(request,env);
         if(!admin||admin.role!=="admin"||admin.email.toLowerCase()!==ADMIN_EMAIL||admin.must_change_password)return reply({error:"Administrator access required."},403);
         const body=await request.json();
