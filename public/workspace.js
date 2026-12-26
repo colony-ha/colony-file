@@ -95,7 +95,52 @@
     catch(err){$("workspace-message").textContent=err.message;}
   });
   $("root-folder").addEventListener("click",()=>load(null));
+  function sendUploadPart(url, blob, partNumber, onProgress) {
+    return new Promise((resolve,reject)=>{
+      const xhr=new XMLHttpRequest();
+      xhr.open("POST",url);
+      xhr.withCredentials=true;
+      xhr.setRequestHeader("Content-Type","application/octet-stream");
+      xhr.setRequestHeader("X-Part-Number",String(partNumber));
+      xhr.upload.onprogress=event=>{ if(event.lengthComputable) onProgress(event.loaded); };
+      xhr.onload=()=>{
+        let data={};try{data=JSON.parse(xhr.responseText||"{}")}catch(_){}
+        if(xhr.status>=200&&xhr.status<300)resolve(data);
+        else reject(new Error(data.error||"Upload part failed."));
+      };
+      xhr.onerror=()=>reject(new Error("Network error during upload."));
+      xhr.onabort=()=>reject(new Error("Upload cancelled."));
+      xhr.send(blob);
+    });
+  }
+  async function uploadMultipart(file) {
+    const start=await request("/files/upload-multipart/start",{
+      method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({name:file.name,size:file.size,mime:file.type||"application/octet-stream",folderId})
+    });
+    const uploadId=start.uploadId, chunkSize=Number(start.chunkSize)||8*1024*1024, parts=[];
+    try {
+      const totalParts=Math.ceil(file.size/chunkSize);
+      for(let index=0;index<totalParts;index++){
+        const offset=index*chunkSize, chunk=file.slice(offset,Math.min(file.size,offset+chunkSize));
+        const result=await sendUploadPart(API+"/files/upload-multipart/"+encodeURIComponent(uploadId)+"/part",chunk,index+1,loaded=>{
+          const percent=Math.min(100,Math.round((offset+loaded)/file.size*100));
+          $("workspace-message").textContent=t("uploading")+" "+file.name+" — "+percent+"%";
+        });
+        parts.push({partNumber:index+1,etag:result.etag});
+        const percent=Math.min(99,Math.round(Math.min(file.size,offset+chunk.size)/file.size*100));
+        $("workspace-message").textContent=t("uploading")+" "+file.name+" — "+percent+"%";
+      }
+      return await request("/files/upload-multipart/"+encodeURIComponent(uploadId)+"/complete",{
+        method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({parts})
+      });
+    } catch(error) {
+      try { await request("/files/upload-multipart/"+encodeURIComponent(uploadId)+"/abort",{method:"POST"}); } catch(_){}
+      throw error;
+    }
+  }
   function uploadWithProgress(file) {
+    if(file.size>80*1024*1024) return uploadMultipart(file);
     return new Promise((resolve,reject)=>{
       const xhr=new XMLHttpRequest();
       xhr.open("POST",API+"/files/upload");
