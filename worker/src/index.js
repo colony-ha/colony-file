@@ -298,10 +298,10 @@ export default {
           folder_id TEXT, created_at TEXT NOT NULL
         )`).run();
         const body = await request.json();
-        let name = String(body.name || "file").replace(/[\\\\/]/g, "_").replace(/[\\u0000-\\u001F\\u007F]/g, "").trim() || "file";
+        let name = String(body.name || "file").replace(/[\\/]/g, "_").replace(/[\u0000-\u001F\u007F]/g, "").trim() || "file";
         if (name.length > 255) name = name.slice(0, 255);
         const size = Number(body.size);
-        const mime = /^[\\w.+-]+\\/[\\w.+-]+$/.test(String(body.mime || "")) ? String(body.mime) : "application/octet-stream";
+        const mime = /^[\w.+-]+\/[\w.+-]+$/.test(String(body.mime || "")) ? String(body.mime) : "application/octet-stream";
         const folderId = body.folderId ? String(body.folderId) : null;
         if (!Number.isSafeInteger(size) || size <= 0 || size > 5 * 1024 * 1024 * 1024) return reply({ error: "Invalid file size." }, 400);
         if (folderId) {
@@ -344,7 +344,8 @@ export default {
         if (!session) return reply({ error: "Upload session not found or expired." }, 404);
         const body = await request.json();
         const parts = Array.isArray(body.parts) ? body.parts.map(p=>({ partNumber:Number(p.partNumber), etag:String(p.etag||"") })) : [];
-        if (!parts.length || parts.some(p=>!Number.isInteger(p.partNumber)||p.partNumber<1||p.partNumber>10000||!p.etag)) return reply({ error: "Invalid multipart completion data." }, 400);
+        const expectedParts = Math.ceil(Number(session.size_bytes)/(8*1024*1024));
+        if (parts.length !== expectedParts || parts.some((p,i)=>p.partNumber!==i+1||!p.etag)) return reply({ error: "Some upload parts are missing. Please retry the upload." }, 400);
         try {
           const upload = env.FILES.resumeMultipartUpload(session.object_key, session.r2_upload_id);
           const result = await upload.complete(parts.sort((a,b)=>a.partNumber-b.partNumber));
