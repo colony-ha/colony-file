@@ -6,8 +6,8 @@ const ADMIN_EMAIL = "hanih9823@gmail.com";
 const cors = {
   "Access-Control-Allow-Origin": SITE_ORIGIN,
   "Access-Control-Allow-Credentials": "true",
-  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, X-File-Name, X-File-Size, X-Folder-Id",
+  "Access-Control-Allow-Methods": "GET, POST, PUT, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type, X-File-Name, X-File-Size, X-Folder-Id, X-Part-Number",
   "Vary": "Origin"
 };
 
@@ -287,6 +287,91 @@ export default {
           env.DB.prepare("SELECT id,original_name,mime_type,size_bytes,download_count,created_at,folder_id FROM files WHERE user_id=? AND folder_id=? AND status='active' ORDER BY created_at DESC").bind(user.id,folderId).all()
         ]);
         return reply({ folder, folders:folders.results, files:files.results });
+      }
+
+      if (url.pathname === "/files/upload-multipart/start" && request.method === "POST") {
+        const user = await currentUser(request, env);
+        if (!user) return reply({ error: "Please sign in." }, 401);
+        await env.DB.prepare(`CREATE TABLE IF NOT EXISTS multipart_uploads (
+          id TEXT PRIMARY KEY, user_id TEXT NOT NULL, object_key TEXT NOT NULL, r2_upload_id TEXT NOT NULL,
+          original_name TEXT NOT NULL, mime_type TEXT NOT NULL, size_bytes INTEGER NOT NULL,
+          folder_id TEXT, created_at TEXT NOT NULL
+        )`).run();
+        const body = await request.json();
+        let name = String(body.name || "file").replace(/[\\\\/]/g, "_").replace(/[\\u0000-\\u001F\\u007F]/g, "").trim() || "file";
+        if (name.length > 255) name = name.slice(0, 255);
+        const size = Number(body.size);
+        const mime = /^[\\w.+-]+\\/[\\w.+-]+$/.test(String(body.mime || "")) ? String(body.mime) : "application/octet-stream";
+        const folderId = body.folderId ? String(body.folderId) : null;
+        if (!Number.isSafeInteger(size) || size <= 0 || size > 5 * 1024 * 1024 * 1024) return reply({ error: "Invalid file size." }, 400);
+        if (folderId) {
+          const folder = await env.DB.prepare("SELECT id FROM folders WHERE id=? AND user_id=?").bind(folderId,user.id).first();
+          if (!folder) return reply({ error: "Destination folder not found." }, 404);
+        }
+        const reserve = await env.DB.prepare("UPDATE users SET storage_used_bytes=storage_used_bytes+? WHERE id=? AND status='active' AND storage_used_bytes+?<=storage_limit_bytes").bind(size,user.id,size).run();
+        if (!reserve.meta?.changes) return reply({ error: "Storage limit exceeded. Upgrade your plan or free up space." }, 413);
+        const id = crypto.randomUUID();
+        const objectKey = user.id + "/" + id;
+        try {
+          const upload = await env.FILES.createMultipartUpload(objectKey, { httpMetadata: { contentType: mime } });
+          await env.DB.prepare("INSERT INTO multipart_uploads (id,user_id,object_key,r2_upload_id,original_name,mime_type,size_bytes,folder_id,created_at) VALUES (?,?,?,?,?,?,?,?,?)")
+            .bind(id,user.id,objectKey,upload.uploadId,name,mime,size,folderId,now()).run();
+        } catch (error) {
+          await env.DB.prepare("UPDATE users SET storage_used_bytes=MAX(0,storage_used_bytes-?) WHERE id=?").bind(size,user.id).run();
+          throw error;
+        }
+        return reply({ ok:true, uploadId:id, chunkSize:8*1024*1024 },201);
+      }
+
+      if (url.pathname.startsWith("/files/upload-multipart/") && url.pathname.endsWith("/part") && request.method === "POST") {
+        const user = await currentUser(request, env);
+        if (!user) return reply({ error: "Please sign in." }, 401);
+        const id = url.pathname.split("/")[3];
+        const session = await env.DB.prepare("SELECT object_key,r2_upload_id,size_bytes FROM multipart_uploads WHERE id=? AND user_id=?").bind(id,user.id).first();
+        if (!session) return reply({ error: "Upload session not found or expired." }, 404);
+        const partNumber = Number(request.headers.get("X-Part-Number"));
+        if (!Number.isInteger(partNumber) || partNumber < 1 || partNumber > 10000 || !request.body) return reply({ error: "Invalid upload part." }, 400);
+        const upload = env.FILES.resumeMultipartUpload(session.object_key, session.r2_upload_id);
+        const part = await upload.uploadPart(partNumber, request.body);
+        return reply({ ok:true, partNumber, etag:part.etag });
+      }
+
+      if (url.pathname.startsWith("/files/upload-multipart/") && url.pathname.endsWith("/complete") && request.method === "POST") {
+        const user = await currentUser(request, env);
+        if (!user) return reply({ error: "Please sign in." }, 401);
+        const id = url.pathname.split("/")[3];
+        const session = await env.DB.prepare("SELECT * FROM multipart_uploads WHERE id=? AND user_id=?").bind(id,user.id).first();
+        if (!session) return reply({ error: "Upload session not found or expired." }, 404);
+        const body = await request.json();
+        const parts = Array.isArray(body.parts) ? body.parts.map(p=>({ partNumber:Number(p.partNumber), etag:String(p.etag||"") })) : [];
+        if (!parts.length || parts.some(p=>!Number.isInteger(p.partNumber)||p.partNumber<1||p.partNumber>10000||!p.etag)) return reply({ error: "Invalid multipart completion data." }, 400);
+        try {
+          const upload = env.FILES.resumeMultipartUpload(session.object_key, session.r2_upload_id);
+          const result = await upload.complete(parts.sort((a,b)=>a.partNumber-b.partNumber));
+          if (Number(result.size) !== Number(session.size_bytes)) throw new Error("Uploaded file size did not match the expected size.");
+          const fileId = crypto.randomUUID();
+          await env.DB.prepare("INSERT INTO files (id,user_id,folder_id,object_key,original_name,mime_type,size_bytes) VALUES (?,?,?,?,?,?,?)")
+            .bind(fileId,user.id,session.folder_id,session.object_key,session.original_name,session.mime_type,session.size_bytes).run();
+          await env.DB.prepare("DELETE FROM multipart_uploads WHERE id=? AND user_id=?").bind(id,user.id).run();
+          return reply({ ok:true, file:{id:fileId,original_name:session.original_name,mime_type:session.mime_type,size_bytes:session.size_bytes,folder_id:session.folder_id} },201);
+        } catch (error) {
+          console.error("Multipart completion failed", error?.message || error);
+          return reply({ error: error?.message || "Could not complete the upload." }, 500);
+        }
+      }
+
+      if (url.pathname.startsWith("/files/upload-multipart/") && url.pathname.endsWith("/abort") && request.method === "POST") {
+        const user = await currentUser(request, env);
+        if (!user) return reply({ error: "Please sign in." }, 401);
+        const id = url.pathname.split("/")[3];
+        const session = await env.DB.prepare("SELECT object_key,r2_upload_id,size_bytes FROM multipart_uploads WHERE id=? AND user_id=?").bind(id,user.id).first();
+        if (!session) return reply({ ok:true });
+        try { await env.FILES.resumeMultipartUpload(session.object_key,session.r2_upload_id).abort(); } catch (_) {}
+        await env.DB.batch([
+          env.DB.prepare("DELETE FROM multipart_uploads WHERE id=? AND user_id=?").bind(id,user.id),
+          env.DB.prepare("UPDATE users SET storage_used_bytes=MAX(0,storage_used_bytes-?) WHERE id=?").bind(session.size_bytes,user.id)
+        ]);
+        return reply({ ok:true });
       }
 
       if (url.pathname === "/files/upload" && request.method === "POST") {
